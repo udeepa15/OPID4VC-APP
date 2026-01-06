@@ -1,0 +1,546 @@
+# Detailed Prompt for Creating a React Native OpenID4VC Wallet Application
+
+## Project Overview
+
+Create a React Native mobile wallet application that implements the OpenID for Verifiable Credentials (OpenID4VC) specifications. This wallet should support both:
+1. **OpenID4VCI (OpenID for Verifiable Credential Issuance)** - For receiving and storing credentials
+2. **OpenID4VP (OpenID for Verifiable Presentations)** - For presenting credentials to verifiers
+
+The wallet will serve as a test application to validate the issuance and presentation flows defined in the OpenID4VC specifications.
+
+---
+
+## Technical Stack Requirements
+
+- **Framework**: React Native (latest stable version)
+- **Language**: TypeScript
+- **State Management**: Redux Toolkit or Zustand
+- **Navigation**: React Navigation v6+
+- **Storage**: 
+  - `react-native-keychain` for secure credential storage
+  - `@react-native-async-storage/async-storage` for non-sensitive data
+- **Cryptography**: 
+  - `react-native-quick-crypto` or `@noble/ed25519`, `@noble/secp256k1`
+  - `jose` library for JWT/JWS/JWE operations
+- **QR Code**: 
+  - `react-native-camera-kit` or `react-native-vision-camera` for scanning
+  - `react-native-qrcode-svg` for displaying QR codes
+- **Networking**: `axios` or native fetch with proper error handling
+- **Deep Linking**: React Native deep linking for handling `openid-credential-offer://` and `openid4vp://` URIs
+
+---
+
+## Core Features to Implement
+
+### 1. Credential Issuance (OpenID4VCI)
+
+#### 1.1 Credential Offer Handling
+Implement support for receiving credential offers via:
+- **QR Code Scanning**: Parse QR codes containing `openid-credential-offer://` URIs
+- **Deep Links**: Handle `openid-credential-offer://` scheme
+- **Both by-value and by-reference offers**:
+  - `credential_offer` parameter (direct JSON object)
+  - `credential_offer_uri` parameter (fetch from URL)
+
+**Credential Offer Object Structure:**
+```json
+{
+  "credential_issuer": "https://credential-issuer.example.com",
+  "credential_configuration_ids": ["UniversityDegreeCredential", "DriverLicenseCredential"],
+  "grants": {
+    "authorization_code": {
+      "issuer_state": "optional_state_value"
+    },
+    "urn:ietf:params:oauth:grant-type:pre-authorized_code": {
+      "pre-authorized_code": "code_value",
+      "tx_code": {
+        "input_mode": "numeric",
+        "length": 6,
+        "description": "Enter the code sent to your email"
+      }
+    }
+  }
+}
+```
+
+#### 1.2 Issuer Metadata Discovery
+Implement fetching and parsing of:
+- **Credential Issuer Metadata** from `/.well-known/openid-credential-issuer`
+- **OAuth 2.0 Authorization Server Metadata** from `/.well-known/oauth-authorization-server`
+
+Key metadata fields to parse:
+- `credential_endpoint`
+- `credential_configurations_supported`
+- `authorization_servers`
+- `token_endpoint`
+- `nonce_endpoint` (if available)
+- Supported credential formats and proof types
+
+#### 1.3 Authorization Code Flow
+Implement the full OAuth 2.0 Authorization Code flow:
+1. Build Authorization Request with:
+   - `response_type=code`
+   - `client_id` (wallet identifier)
+   - `redirect_uri` (custom scheme for callback)
+   - `scope` or `authorization_details` parameter
+   - `code_challenge` and `code_challenge_method` (PKCE with S256)
+   - `state` for CSRF protection
+   - `issuer_state` (if provided in credential offer)
+
+2. Open system browser/in-app browser for user authentication
+3. Handle redirect callback with authorization code
+4. Exchange code for tokens at Token Endpoint
+
+#### 1.4 Pre-Authorized Code Flow
+Implement the simplified flow for pre-authorized issuance:
+1. Parse `pre-authorized_code` from credential offer
+2. If `tx_code` is present, prompt user for transaction code input
+3. Send Token Request with:
+   - `grant_type=urn:ietf:params:oauth:grant-type:pre-authorized_code`
+   - `pre-authorized_code`
+   - `tx_code` (if required)
+
+#### 1.5 Token Endpoint Integration
+Handle Token Response containing:
+- `access_token`
+- `token_type`
+- `expires_in`
+- `authorization_details` with `credential_identifiers`
+
+#### 1.6 Nonce Endpoint (Optional)
+If issuer supports it, fetch `c_nonce` from nonce endpoint for proof generation.
+
+#### 1.7 Credential Request
+Build and send Credential Request with:
+- `credential_configuration_id` or `credential_identifier`
+- `proofs` object with key proof(s)
+
+**JWT Proof Structure:**
+```json
+{
+  "proofs": {
+    "jwt": ["eyJhbGciOiJFUzI1NiIsInR5cCI6Im9wZW5pZDR2Y2ktcHJvb2Yrand0IiwiandrIjp7...}}"]
+  }
+}
+```
+
+JWT Proof claims:
+- `iat`: Issuance time
+- `aud`: Credential Issuer identifier
+- `nonce`: c_nonce value from issuer
+
+#### 1.8 Credential Storage
+Securely store received credentials with:
+- Credential data (JWT, SD-JWT, or mdoc format)
+- Associated metadata (issuer, type, issuance date)
+- Cryptographic key binding information
+
+### 2. Credential Presentation (OpenID4VP)
+
+#### 2.1 Authorization Request Handling
+Support receiving presentation requests via:
+- **QR Code Scanning**: Parse QR codes with `openid4vp://` or HTTPS URLs
+- **Deep Links**: Handle `openid4vp://` scheme
+- **Request Object by reference** (`request_uri` parameter)
+
+#### 2.2 Request Object Processing
+Parse and validate the Authorization Request/Request Object containing:
+- `client_id` with Client Identifier Prefix (e.g., `did:`, `x509_san_dns:`, `web-origin:`)
+- `response_type=vp_token`
+- `response_mode` (fragment, direct_post, direct_post.jwt)
+- `dcql_query` - Digital Credentials Query Language query
+- `nonce` for replay protection
+- `state` for session correlation
+- `response_uri` (for direct_post mode)
+- `client_metadata` (Verifier metadata if not discoverable)
+
+#### 2.3 DCQL Query Processing
+Implement DCQL (Digital Credentials Query Language) parsing:
+
+**DCQL Query Structure:**
+```json
+{
+  "credentials": [
+    {
+      "id": "my_credential",
+      "format": "vc+sd-jwt",
+      "meta": {
+        "vct_values": ["https://credentials.example.com/identity_credential"]
+      },
+      "claims": [
+        {"path": ["given_name"]},
+        {"path": ["family_name"]},
+        {"path": ["birthdate"]}
+      ]
+    }
+  ]
+}
+```
+
+Key components:
+- `credentials` array with credential queries
+- `format` - Credential format identifier (e.g., `vc+sd-jwt`, `mso_mdoc`, `jwt_vc_json`)
+- `claims` - Array of requested claims with Claims Path Pointer
+- `meta` - Format-specific metadata requirements
+
+#### 2.4 Credential Selection
+Implement credential matching logic:
+1. Filter stored credentials by format
+2. Match against `meta` requirements (vct, doctype, etc.)
+3. Check if required claims are available
+4. Present matching credentials to user for selection
+
+#### 2.5 Presentation Creation
+Generate Verifiable Presentation based on format:
+
+**For SD-JWT VC:**
+- Select disclosures for requested claims only
+- Append Key Binding JWT with:
+  - `aud`: Verifier identifier (client_id)
+  - `nonce`: From request
+  - `iat`: Current timestamp
+
+**For JWT VC:**
+- Create VP JWT wrapping the VC
+- Sign with holder's key
+
+#### 2.6 Response Modes
+
+**Fragment Mode (same-device):**
+Redirect to `redirect_uri#vp_token=...&presentation_submission=...`
+
+**Direct Post Mode (cross-device):**
+POST to `response_uri` with:
+```
+Content-Type: application/x-www-form-urlencoded
+
+vp_token=<encoded_presentation>
+&presentation_submission=<JSON_object>
+&state=<state_value>
+```
+
+**Direct Post JWT Mode (encrypted):**
+- Encrypt response using Verifier's public key from `client_metadata.jwks`
+- POST encrypted JWT to `response_uri`
+
+#### 2.7 VP Token Structure
+For single credential:
+```json
+{
+  "vp_token": "<presentation_string>",
+  "presentation_submission": {
+    "id": "submission_id",
+    "definition_id": "dcql_credential_id",
+    "descriptor_map": [
+      {
+        "id": "my_credential",
+        "format": "vc+sd-jwt",
+        "path": "$"
+      }
+    ]
+  }
+}
+```
+
+---
+
+## Supported Credential Formats
+
+### 1. SD-JWT VC (IETF SD-JWT Verifiable Credentials)
+- Format identifier: `vc+sd-jwt`
+- Parse and create selective disclosure
+- Handle Key Binding JWT
+- Support for `vct` (Verifiable Credential Type)
+
+### 2. JWT VC (W3C VCDM in JWT format)
+- Format identifier: `jwt_vc_json`
+- Standard JWT parsing and creation
+- W3C Verifiable Credentials Data Model compliance
+
+### 3. ISO mDL/mdoc (Mobile Driving License) - Optional
+- Format identifier: `mso_mdoc`
+- CBOR encoding/decoding
+- ISO 18013-5 compliance
+
+---
+
+## Key Management
+
+### Key Generation
+- Generate key pairs for credential binding:
+  - ES256 (P-256 curve) - Primary
+  - EdDSA (Ed25519) - Alternative
+- Store private keys securely in device keychain/keystore
+
+### Key Storage Structure
+```typescript
+interface KeyPair {
+  id: string;           // Key identifier (kid)
+  algorithm: 'ES256' | 'EdDSA';
+  publicKey: JsonWebKey;
+  privateKeyRef: string; // Reference to secure storage
+  createdAt: number;
+  associatedCredentialId?: string;
+}
+```
+
+### DID Support (Optional but Recommended)
+- Generate `did:key` identifiers from public keys
+- Support `did:jwk` for simple key representation
+
+---
+
+## User Interface Screens
+
+### 1. Home/Dashboard
+- List of stored credentials with:
+  - Credential type/name
+  - Issuer information
+  - Visual card representation
+  - Validity status
+- Quick actions: Scan QR, View credential details
+
+### 2. QR Scanner
+- Camera view for scanning QR codes
+- Auto-detect credential offers vs presentation requests
+- Manual entry option for URIs
+
+### 3. Credential Offer Review
+- Display issuer information
+- Show offered credential types with descriptions
+- Consent screen before proceeding
+- Transaction code input (if required for pre-auth flow)
+
+### 4. Authorization Flow
+- In-app browser or system browser for auth
+- Loading states during token exchange
+- Success/failure feedback
+
+### 5. Credential Detail View
+- Full credential information display
+- Claims list with values
+- Issuer details
+- Issuance and expiry dates
+- Delete credential option
+
+### 6. Presentation Request Review
+- Verifier information display
+- Requested credentials and claims
+- Selective disclosure options (for SD-JWT)
+- Approve/Deny actions
+
+### 7. Settings
+- Key management
+- Clear all credentials
+- Developer/debug options
+- About/version info
+
+---
+
+## Error Handling
+
+Implement comprehensive error handling for:
+
+### Issuance Errors
+- `invalid_credential_request`
+- `unsupported_credential_type`
+- `unsupported_credential_format`
+- `invalid_proof`
+- `invalid_token`
+- Network failures
+
+### Presentation Errors
+- `invalid_request`
+- `access_denied` (user rejection)
+- `invalid_scope`
+- Network failures
+- Encryption failures
+
+### User-Friendly Messages
+Map technical errors to user-friendly messages with actionable guidance.
+
+---
+
+## Security Requirements
+
+1. **TLS**: All network communications over HTTPS
+2. **PKCE**: Mandatory for Authorization Code flow
+3. **State Parameter**: For CSRF protection
+4. **Nonce Validation**: In presentations to prevent replay
+5. **Key Storage**: Use platform secure enclave/keystore
+6. **Certificate Pinning**: Optional for production
+7. **Input Validation**: Validate all external data
+8. **Token Storage**: Encrypt tokens at rest
+
+---
+
+## Deep Linking Configuration
+
+### iOS (Info.plist)
+```xml
+<key>CFBundleURLTypes</key>
+<array>
+  <dict>
+    <key>CFBundleURLSchemes</key>
+    <array>
+      <string>openid-credential-offer</string>
+      <string>openid4vp</string>
+      <string>wallet-callback</string>
+    </array>
+  </dict>
+</array>
+```
+
+### Android (AndroidManifest.xml)
+```xml
+<intent-filter>
+  <action android:name="android.intent.action.VIEW" />
+  <category android:name="android.intent.category.DEFAULT" />
+  <category android:name="android.intent.category.BROWSABLE" />
+  <data android:scheme="openid-credential-offer" />
+  <data android:scheme="openid4vp" />
+  <data android:scheme="wallet-callback" />
+</intent-filter>
+```
+
+---
+
+## Project Structure
+
+```
+src/
+├── api/
+│   ├── issuer.ts           # Issuer API calls
+│   ├── verifier.ts         # Verifier API calls
+│   └── metadata.ts         # Metadata discovery
+├── components/
+│   ├── CredentialCard.tsx
+│   ├── QRScanner.tsx
+│   ├── ClaimsList.tsx
+│   └── ConsentDialog.tsx
+├── crypto/
+│   ├── keys.ts             # Key generation/management
+│   ├── jwt.ts              # JWT operations
+│   ├── sdjwt.ts            # SD-JWT specific
+│   └── proof.ts            # Proof generation
+├── hooks/
+│   ├── useCredentials.ts
+│   ├── useIssuance.ts
+│   └── usePresentation.ts
+├── navigation/
+│   └── AppNavigator.tsx
+├── screens/
+│   ├── HomeScreen.tsx
+│   ├── ScanScreen.tsx
+│   ├── CredentialDetailScreen.tsx
+│   ├── IssuanceFlowScreen.tsx
+│   ├── PresentationRequestScreen.tsx
+│   └── SettingsScreen.tsx
+├── services/
+│   ├── issuance/
+│   │   ├── CredentialOfferService.ts
+│   │   ├── AuthorizationService.ts
+│   │   ├── TokenService.ts
+│   │   └── CredentialService.ts
+│   ├── presentation/
+│   │   ├── RequestParser.ts
+│   │   ├── DCQLProcessor.ts
+│   │   ├── PresentationBuilder.ts
+│   │   └── ResponseService.ts
+│   └── storage/
+│       ├── CredentialStore.ts
+│       └── KeyStore.ts
+├── store/
+│   ├── credentialSlice.ts
+│   ├── issuanceSlice.ts
+│   └── presentationSlice.ts
+├── types/
+│   ├── credential.ts
+│   ├── issuance.ts
+│   ├── presentation.ts
+│   └── metadata.ts
+├── utils/
+│   ├── deeplink.ts
+│   ├── validation.ts
+│   └── formatting.ts
+└── App.tsx
+```
+
+---
+
+## Testing Requirements
+
+### Unit Tests
+- Credential offer parsing
+- DCQL query processing
+- JWT/SD-JWT creation and validation
+- Key proof generation
+
+### Integration Tests
+- Full issuance flow with mock issuer
+- Full presentation flow with mock verifier
+- Deep link handling
+
+### Test Servers
+Configure for testing against:
+- Local mock servers
+- Public test issuers/verifiers (if available)
+
+---
+
+## Implementation Order
+
+1. **Phase 1: Foundation**
+   - Project setup with TypeScript
+   - Navigation structure
+   - Key generation and storage
+   - Basic UI components
+
+2. **Phase 2: Issuance - Pre-Authorized Flow**
+   - QR scanning
+   - Credential offer parsing
+   - Pre-authorized code token exchange
+   - Credential request and storage
+
+3. **Phase 3: Issuance - Authorization Code Flow**
+   - OAuth 2.0 authorization flow
+   - PKCE implementation
+   - Browser integration
+
+4. **Phase 4: Presentation - Basic**
+   - Authorization request parsing
+   - DCQL processing
+   - Credential matching
+   - Response generation (fragment mode)
+
+5. **Phase 5: Presentation - Advanced**
+   - Direct post mode
+   - Encrypted responses
+   - SD-JWT selective disclosure
+
+6. **Phase 6: Polish**
+   - Error handling improvements
+   - UI/UX refinements
+   - Testing and debugging
+
+---
+
+## Additional Notes
+
+- Follow React Native best practices for performance
+- Implement proper loading states and user feedback
+- Consider offline scenarios where applicable
+- Log errors appropriately for debugging (without exposing sensitive data)
+- Document all public functions and complex logic
+- Use ESLint and Prettier for code consistency
+
+---
+
+## Reference Specifications
+
+- OpenID for Verifiable Credential Issuance 1.0: https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0.html
+- OpenID for Verifiable Presentations 1.0: https://openid.net/specs/openid-4-verifiable-presentations-1_0.html
+- SD-JWT VC: https://datatracker.ietf.org/doc/draft-ietf-oauth-sd-jwt-vc/
+- OAuth 2.0 (RFC 6749)
+- PKCE (RFC 7636)
+- OAuth 2.0 Rich Authorization Requests (RFC 9396)
